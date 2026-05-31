@@ -1,0 +1,295 @@
+import re
+import pygame
+import os
+import random
+import sys
+
+# ---------- Helper to handle PyInstaller paths ----------
+def resource_path(relative_path):
+    try:
+        base_path = sys._MEIPASS
+    except AttributeError:
+        base_path = os.path.abspath(".")
+    return os.path.join(base_path, relative_path)
+
+# ---------- Pygame Initialization ----------
+pygame.init()
+WIDTH, HEIGHT = 1100, 600
+SCREEN = pygame.display.set_mode((WIDTH, HEIGHT))
+pygame.display.set_caption("Blackjack")
+FONT = pygame.font.SysFont("arial", 24)
+CLOCK = pygame.time.Clock()
+
+# ---------- Card Paths ----------
+NUMERIC_FOLDER = resource_path("Suit Cards with Numbering")
+FACE_FOLDER = resource_path("Kings, Queens, Jacks, Aces")
+CARD_BACK_PATH = resource_path("Card Back.png")
+
+# ---------- Load Card Back ----------
+CARD_BACK = pygame.image.load(CARD_BACK_PATH).convert_alpha()
+CARD_BACK = pygame.transform.scale(CARD_BACK, (100, 145))
+
+# ---------- Load all cards ----------
+def load_cards():
+    cards = []
+    for folder in [NUMERIC_FOLDER, FACE_FOLDER]:
+        if not os.path.isdir(folder):
+            continue
+        for file in os.listdir(folder):
+            if file.endswith(".png"):
+                path = os.path.join(folder, file)
+                img = pygame.image.load(path).convert_alpha()
+                img = pygame.transform.scale(img, (100, 145))
+                name = file.split(".")[0]
+                cards.append({"name": name, "image": img})
+    return cards
+
+CARDS = load_cards()
+
+def card_value(card_name):
+    """
+    Blackjack card value:
+    - Ace = 11
+    - Face cards = 10 (ignore numbers in filename)
+    - Numeric cards = number extracted from filename
+    """
+    # remove extension + whitespace
+    name = os.path.splitext(card_name)[0].strip().lower()
+
+    # clean only for face-card detection
+    face_check = re.sub(r'[^a-z]', '', name)
+
+    if "ace" in face_check:
+        return 11
+    if "king" in face_check or "queen" in face_check or "jack" in face_check:
+        return 10
+
+    # numeric fallback
+    nums = re.findall(r'\d+', name)
+    if nums:
+        return int(nums[0])
+
+    return 0
+
+def hand_total(hand):
+    for card in hand:
+        print(f"Card: {card['name']}, Value: {card_value(card['name'])}")
+    total = sum(card_value(c["name"]) for c in hand)
+    aces = sum(1 for c in hand if "ace" in c["name"].lower())
+    while total > 21 and aces:
+        total -= 10
+        aces -= 1
+    return total
+
+def draw_text(text, x, y, color=(255, 255, 255)):
+    img = FONT.render(text, True, color)
+    SCREEN.blit(img, (x, y))
+
+# ---------- Draw hands ----------
+def draw_hand_with_total(hand, x, y, name="Player", hide_second=False, align_right=False):
+    offset = 0
+    spacing = 120
+    for i, card in enumerate(hand):
+        if i == 1 and hide_second:
+            SCREEN.blit(CARD_BACK, (x + offset, y))
+        else:
+            SCREEN.blit(card["image"], (x + offset, y))
+        offset += spacing
+
+    if name.lower() == "dealer" and hide_second and len(hand) > 1:
+        shown_total = card_value(hand[0]["name"])
+        text = f"Dealer's Hand: {shown_total} + ?"
+    else:
+        total = hand_total(hand)
+        text = f"{name}'s Hand: {total}"
+
+    text_surface = FONT.render(text, True, (255, 255, 255))
+    if align_right:
+        SCREEN.blit(text_surface, (x + 100*len(hand) - text_surface.get_width(), y - 30))
+    else:
+        SCREEN.blit(text_surface, (x, y - 30))
+
+# ---------- Draw AI Hand in Grid ----------
+def draw_ai_hand(hand, x, y, max_per_row=4, name="AI"):
+    spacing_x = 120
+    spacing_y = 30
+    for idx, card in enumerate(hand):
+        row = idx // max_per_row
+        col = idx % max_per_row
+        card_x = x - col * spacing_x
+        card_y = y + row * spacing_y
+        SCREEN.blit(card["image"], (card_x, card_y))
+    total = hand_total(hand)
+    draw_text(f"{name}'s Hand: {total}", x - ((len(hand)-1) % max_per_row) * spacing_x, y - 30)
+
+# ---------- Animate card draw ----------
+def animate_draw(card, start_pos, end_pos, target_hand=None, steps=30):
+    x0, y0 = start_pos
+    x1, y1 = end_pos
+    for step in range(steps):
+        t = (step + 1) / steps
+        x = x0 + (x1 - x0) * t
+        y = y0 + (y1 - y0) * t
+
+        SCREEN.fill((0, 128, 0))
+        draw_hand_with_total(player_hand, 50, PLAYER_Y, "Player")
+        draw_ai_hand(ai_hand, WIDTH-150, AI_Y)
+        draw_hand_with_total(dealer_hand, 50, 80, "Dealer", hide_second=not dealer_revealed)
+        SCREEN.blit(card["image"], (x, y))
+        pygame.display.flip()
+        CLOCK.tick(60)
+
+    if target_hand is not None:
+        target_hand.append(card)
+
+# ---------- Reveal Dealer Hidden Card ----------
+def reveal_dealer_card():
+    global dealer_revealed
+    if dealer_revealed:
+        return
+    if len(dealer_hand) < 2:
+        dealer_revealed = True
+        return
+
+    hidden_card = dealer_hand[1]
+    steps = 24
+    x_card = 50 + 120
+    y_card = 80
+
+    for step in range(steps):
+        t = step / (steps - 1)
+        if t < 0.5:
+            scale = 1 - (t * 2)
+            showing = CARD_BACK
+        else:
+            scale = (t - 0.5) * 2
+            showing = hidden_card["image"]
+
+        w = max(1, int(100 * scale))
+        img = pygame.transform.scale(showing, (w, 145))
+        x_draw = x_card + (100 - w) // 2
+
+        SCREEN.fill((0, 128, 0))
+        draw_hand_with_total(player_hand, 50, PLAYER_Y, "Player")
+        draw_ai_hand(ai_hand, WIDTH-150, AI_Y)
+        SCREEN.blit(dealer_hand[0]["image"], (50, 80))
+        SCREEN.blit(img, (x_draw, y_card))
+        pygame.display.flip()
+        CLOCK.tick(20)
+
+    dealer_revealed = True
+
+# ---------- Main Game ----------
+PLAYER_Y = HEIGHT//2 + 100
+AI_Y = 80
+DECK_X = WIDTH//2 - 20  # slightly right
+DECK_Y = HEIGHT//2 - 50 # slightly down
+
+def blackjack():
+    global player_hand, dealer_hand, ai_hand, player_turn, dealer_revealed
+
+    while True:
+        deck = CARDS.copy()
+        random.shuffle(deck)
+
+        player_hand = [deck.pop(), deck.pop()] if len(deck) >= 2 else []
+        dealer_hand = [deck.pop(), deck.pop()] if len(deck) >= 2 else []
+        ai_hand = [deck.pop(), deck.pop()] if len(deck) >= 2 else []
+
+        player_turn = True
+        dealer_revealed = False
+        game_over = False
+        message = ""
+
+        while True:
+            SCREEN.fill((0, 128, 0))
+            for event in pygame.event.get():
+                if event.type == pygame.QUIT:
+                    pygame.quit()
+                    sys.exit()
+                if player_turn and event.type == pygame.KEYDOWN:
+                    if event.key == pygame.K_h and deck:  # Hit
+                        card = deck.pop()
+                        end_x = 50 + len(player_hand) * 120
+                        animate_draw(card, (DECK_X, DECK_Y), (end_x, PLAYER_Y), player_hand)
+                        if hand_total(player_hand) > 21:
+                            player_turn = False
+                            message = "Player busted!"
+                            reveal_dealer_card()  # optional visual
+                    elif event.key == pygame.K_s:  # Stand
+                        player_turn = False
+
+            # AI and Dealer logic runs once player_turn is done
+            if not player_turn and not game_over:
+                # AI draws
+                while hand_total(ai_hand) < 16 and deck:
+                    card = deck.pop()
+                    idx = len(ai_hand)
+                    row = idx // 4
+                    col = idx % 4
+                    end_x = WIDTH - 50 - col * 120
+                    end_y = AI_Y + row * 30
+                    animate_draw(card, (DECK_X, DECK_Y), (end_x, end_y), ai_hand)
+
+                reveal_dealer_card()
+
+                # Dealer draws
+                dealer_max_per_row = 5
+                dealer_spacing_x = 120
+                dealer_spacing_y = 30
+                while hand_total(dealer_hand) < 17 and deck:
+                    card = deck.pop()
+                    idx = len(dealer_hand)
+                    row = idx // dealer_max_per_row
+                    col = idx % dealer_max_per_row
+                    end_x = 50 + col * dealer_spacing_x
+                    end_y = 80 + row * dealer_spacing_y
+                    animate_draw(card, (DECK_X, DECK_Y), (end_x, end_y), dealer_hand)
+
+                # Compute totals
+                totals = {
+                    "Player": hand_total(player_hand),
+                    "AI": hand_total(ai_hand),
+                    "Dealer": hand_total(dealer_hand)
+                }
+
+                # Busts become 0
+                for name in totals:
+                    if totals[name] > 21:
+                        totals[name] = 0
+
+                # Determine winners
+                if all(total == 0 for total in totals.values()):
+                    message = "All busted! No winners."
+                else:
+                    winning_total = max(totals.values())
+                    winners = [name for name, total in totals.items() if total == winning_total]
+                    if len(winners) == 1:
+                        message = f"{winners[0]} wins with {winning_total}!"
+                    else:
+                        message = "Tie between: " + ", ".join(winners)
+
+                game_over = True
+
+            draw_hand_with_total(player_hand, 50, PLAYER_Y, "Player")
+            draw_ai_hand(ai_hand, WIDTH-150, AI_Y)
+            draw_hand_with_total(dealer_hand, 50, 80, "Dealer", hide_second=not dealer_revealed)
+
+            if deck:
+                SCREEN.blit(CARD_BACK, (DECK_X, DECK_Y))
+
+            if game_over:
+                draw_text(message, 700, 500, (255, 0, 0))
+                draw_text("Press R to Restart", 700, 550)
+            else:
+                draw_text("Press H to Hit, S to Stand", 700, 500)
+
+            keys = pygame.key.get_pressed()
+            if game_over and keys[pygame.K_r]:
+                break
+
+            pygame.display.flip()
+            CLOCK.tick(30)
+
+if __name__ == "__main__":
+    blackjack()
